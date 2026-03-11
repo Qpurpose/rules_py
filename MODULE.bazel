@@ -37,8 +37,10 @@ use_repo(
     toml,
     "toml2json_aarch64_linux_gnu",
     "toml2json_aarch64_osx_libsystem",
+    "toml2json_aarch64_windows_msvc",
     "toml2json_x86_64_linux_gnu",
     "toml2json_x86_64_osx_libsystem",
+    "toml2json_x86_64_windows_msvc",
 )
 
 host = use_extension("//uv/private/host:extension.bzl", "host_platform")
@@ -82,7 +84,9 @@ rust.toolchain(
     edition = "2024",
     extra_target_triples = [
         "aarch64-apple-darwin",
+        "aarch64-pc-windows-msvc",
         "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
         "aarch64-unknown-linux-musl",
         "x86_64-unknown-linux-musl",
     ],
@@ -120,8 +124,10 @@ crate.from_cargo(
     cargo_toml = "//:Cargo.toml",
     platform_triples = [
         "aarch64-apple-darwin",
+        "aarch64-pc-windows-msvc",
         "aarch64-unknown-linux-musl",
         "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-musl",
     ],
 )

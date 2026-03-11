@@ -2,12 +2,24 @@ load("@django//:requirements.bzl", "all_whl_requirements_by_package", "requireme
 load("@rules_python//python/pip_install:requirements.bzl", "compile_pip_requirements")
 load("//py:defs.bzl", "py_binary", "py_library", "py_unpacked_wheel", "resolutions")
 
+config_setting(
+    name = "windows",
+    constraint_values = ["@platforms//os:windows"],
+)
+
+_non_windows = select({
+    ":windows": ["@platforms//:incompatible"],
+    "//conditions:default": [],
+})
+
 django_resolutions = resolutions.from_requirements(all_whl_requirements_by_package, requirement)
 
 compile_pip_requirements(
     name = "requirements",
     requirements_in = "requirements.in",
     requirements_txt = "requirements.txt",
+    tags = ["manual"],
+    target_compatible_with = _non_windows,
 )
 
 # Test fixture: a library with an external dependency
@@ -15,6 +27,7 @@ py_library(
     name = "proj",
     srcs = glob(["proj/**/*.py"]),
     imports = ["./proj"],
+    target_compatible_with = _non_windows,
     # Depend on django, but not at a particular version, any binary/test rules that
     # depend on this (directly or transitively) will need to resolve it to a version
     # of their choosing.
@@ -28,6 +41,7 @@ py_binary(
     name = "manage",
     srcs = ["proj/manage.py"],
     package_collisions = "warning",
+    target_compatible_with = _non_windows,
     # Resolve django to the "standard" one from our requirements.txt
     resolutions = django_resolutions,
     deps = [
@@ -41,6 +55,7 @@ py_binary(
 py_unpacked_wheel(
     name = "django_4_2_4",
     src = "@django_4_2_4//file",
+    target_compatible_with = _non_windows,
 )
 
 # bazel run //py/tests/virtual/django:manage.override_django -- --version
@@ -48,6 +63,7 @@ py_unpacked_wheel(
 py_binary(
     name = "manage.override_django",
     srcs = ["proj/manage.py"],
+    target_compatible_with = _non_windows,
     # package_collisions = "warning",
     # Install the dependencies that the pip_parse rule defined as defaults...
     resolutions = django_resolutions.override({
@@ -62,6 +78,7 @@ py_binary(
 # For example, to reduce the size of an image when a transitive dep is known to be unused.
 filegroup(
     name = "empty",
+    target_compatible_with = _non_windows,
 )
 
 # bazel run //py/tests/virtual/django:manage.remove_django -- --version
@@ -72,6 +89,7 @@ py_binary(
     name = "manage.remove_django",
     srcs = ["proj/manage.py"],
     package_collisions = "warning",
+    target_compatible_with = _non_windows,
     resolutions = django_resolutions.override({
         # Replace the resolution of django with an empty folder
         "django": ":empty",

@@ -1,5 +1,43 @@
-load(":test.bzl", "pprint_test_suite")
+load(":test.bzl", "pprint_dict_test", "pprint_list_test", "pprint_nested_test", "pprint_struct_test")
+
+config_setting(
+    name = "windows",
+    constraint_values = ["@platforms//os:windows"],
+)
 
 exports_files(["defs.bzl"])
 
-pprint_test_suite()
+_non_windows = select({
+    ":windows": ["@platforms//:incompatible"],
+    "//conditions:default": [],
+})
+
+pprint_dict_test(
+    name = "pprint_tests_test_0",
+    target_compatible_with = _non_windows,
+)
+
+pprint_list_test(
+    name = "pprint_tests_test_1",
+    target_compatible_with = _non_windows,
+)
+
+pprint_struct_test(
+    name = "pprint_tests_test_2",
+    target_compatible_with = _non_windows,
+)
+
+pprint_nested_test(
+    name = "pprint_tests_test_3",
+    target_compatible_with = _non_windows,
+)
+
+test_suite(
+    name = "pprint_tests",
+    tests = [
+        ":pprint_tests_test_0",
+        ":pprint_tests_test_1",
+        ":pprint_tests_test_2",
+        ":pprint_tests_test_3",
+    ],
+)

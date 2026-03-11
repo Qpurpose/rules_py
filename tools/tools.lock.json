@@ -54,6 +54,13 @@
         "sha256": "440376e5a8e207cb8cc343eba49652184644928f8162cfa631b468fad4bd3870",
         "os": "linux",
         "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/bazelbuild/buildtools/releases/download/v7.3.1/buildifier-windows-amd64.exe",
+        "sha256": "370cd576075ad29930a82f5de132f1a1de4084c784a82514bd4da80c85acf4a8",
+        "os": "windows",
+        "cpu": "x86_64"
       }
     ]
   },
@@ -107,6 +114,14 @@
         "sha256": "8f5e0cd033b0fcc128c762f8d527110433523da378619cecf40e91c1df5c0686",
         "os": "macos",
         "cpu": "arm64"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/bazel-contrib/multitool/releases/download/v0.9.0/multitool-x86_64-pc-windows-msvc.zip",
+        "file": "multitool.exe",
+        "sha256": "df058283b8d23fd56f8accee3ad218faef20d5bd81735c2615626aeca46d2158",
+        "os": "windows",
+        "cpu": "x86_64"
       }
     ]
   },

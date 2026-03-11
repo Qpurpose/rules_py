@@ -8,6 +8,16 @@ load("//uv/unstable:defs.bzl", "gazelle_python_manifest")
 # gazelle:exclude examples/django
 # gazelle:map_kind bzl_library bzl_library @bazel_lib//:bzl_library.bzl
 
+config_setting(
+    name = "windows",
+    constraint_values = ["@platforms//os:windows"],
+)
+
+config_setting(
+    name = "not_windows",
+    constraint_values = ["@platforms//os:linux"],
+)
+
 gazelle_python_manifest(
     name = "gazelle_python_manifest",
     hub = "pypi",
@@ -19,6 +29,11 @@ gazelle_python_manifest(
 gazelle(
     name = "gazelle",
     gazelle = "@multitool//tools/gazelle",
+    tags = ["manual"],
+    target_compatible_with = select({
+        ":windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
 )
 
 compile_pip_requirements(
@@ -26,4 +41,9 @@ compile_pip_requirements(
     extra_args = ["--allow-unsafe"],
     requirements_in = "requirements.in",
     requirements_txt = "requirements.txt",
+    tags = ["manual"],
+    target_compatible_with = select({
+        ":windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
 )
