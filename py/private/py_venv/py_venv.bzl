@@ -8,6 +8,8 @@ load("//py/private:transitions.bzl", "python_version_transition")
 load("//py/private/toolchain:types.bzl", "PY_TOOLCHAIN", "PyToolInfo", "SHIM_TOOLCHAIN", "VENV_TOOLCHAIN")
 load(":types.bzl", "VirtualenvInfo")
 
+_WINDOWS_CONSTRAINT = Label("@platforms//os:windows")
+
 # Forked from bazel-lib to avoid keeping `ctx` alive to execution phase
 def _to_rlocation_path(workspace_name, file):
     if file.short_path.startswith("../"):
@@ -26,12 +28,28 @@ def _dict_to_exports(env):
         for (k, v) in env.items()
     ]
 
+def _dict_to_windows_setters(env):
+    return [
+        "set \"%s=%s\"" % (k, v.replace("%", "%%"))
+        for (k, v) in env.items()
+    ]
+
+def _default_runtime_env(ctx):
+    return {
+        "BAZEL_TARGET": str(ctx.label).lstrip("@"),
+        "BAZEL_WORKSPACE": ctx.workspace_name,
+        "BAZEL_TARGET_NAME": ctx.attr.name,
+    }
+
+def _is_windows(ctx):
+    return ctx.target_platform_has_constraint(_WINDOWS_CONSTRAINT)
+
 def _interpreter_flags(ctx):
     py_toolchain = _py_semantics.resolve_toolchain(ctx)
 
     args = py_toolchain.flags + ctx.attr.interpreter_options
 
-    if hasattr(ctx.file, "main"):
+    if hasattr(ctx.file, "main") and not _is_windows(ctx):
         args.append(
             "\"$(rlocation {})\"".format(to_rlocation_path(ctx, ctx.file.main)),
         )
@@ -77,16 +95,13 @@ def _py_venv_base_impl(ctx):
     )
 
     env_file = ctx.actions.declare_file("{}.env".format(ctx.attr.name))
+    is_windows = _is_windows(ctx)
 
-    default_env = {
-        "BAZEL_TARGET": str(ctx.label).lstrip("@"),
-        "BAZEL_WORKSPACE": ctx.workspace_name,
-        "BAZEL_TARGET_NAME": ctx.attr.name,
-    }
+    default_env = _default_runtime_env(ctx)
 
     ctx.actions.write(
         output = env_file,
-        content = "\n".join(_dict_to_exports(default_env)).strip(),
+        content = "\n".join(_dict_to_windows_setters(default_env) if is_windows else _dict_to_exports(default_env)).strip(),
     )
 
     srcs_depset = _py_library.make_srcs_depset(ctx)
@@ -101,9 +116,7 @@ def _py_venv_base_impl(ctx):
                             srcs_depset,
                         ] + virtual_resolution.srcs + virtual_resolution.runfiles +
                         ([py_toolchain.files] if py_toolchain.runfiles_interpreter else []),
-        extra_runfiles_depsets = [
-            ctx.attr._runfiles_lib[DefaultInfo].default_runfiles,
-        ],
+        extra_runfiles_depsets = [] if is_windows else [ctx.attr._runfiles_lib[DefaultInfo].default_runfiles],
     )
 
     venv_name = ".{}".format(ctx.attr.name)
@@ -145,7 +158,7 @@ def _py_venv_base_impl(ctx):
         format = "--include-system-site-packages=%s",
     )
     args.add(
-        "true" if ctx.attr.include_system_site_packages else "false",
+        "true" if ctx.attr.include_user_site_packages else "false",
         format = "--include-user-site-packages=%s",
     )
 
@@ -176,8 +189,7 @@ def _py_venv_base_impl(ctx):
             files = [venv_dir],
             transitive_files = py_toolchain.files,
         ),
-        ctx.attr._runfiles_lib[DefaultInfo].default_runfiles,
-    ])
+    ] + ([] if is_windows else [ctx.attr._runfiles_lib[DefaultInfo].default_runfiles]))
 
 def _py_venv_rule_impl(ctx):
     """
@@ -185,17 +197,20 @@ def _py_venv_rule_impl(ctx):
     """
 
     venv_dir, rfs = _py_venv_base_impl(ctx)
+    is_windows = _is_windows(ctx)
+    launcher = ctx.actions.declare_file(ctx.attr.name + ".cmd") if is_windows else ctx.outputs.executable
 
     # Now we can generate an entrypoint script wrapping $VENV/bin/python
     ctx.actions.expand_template(
-        template = ctx.file._run_tmpl,  # FIXME: Should always be single file
-        output = ctx.outputs.executable,
+        template = ctx.file._run_tmpl_windows if is_windows else ctx.file._run_tmpl,  # FIXME: Should always be single file
+        output = launcher,
         substitutions = {
-            "{{BASH_RLOCATION_FN}}": BASH_RLOCATION_FUNCTION.strip(),
+            "{{BASH_RLOCATION_FN}}": "" if is_windows else BASH_RLOCATION_FUNCTION.strip(),
             "{{INTERPRETER_FLAGS}}": " ".join(_interpreter_flags(ctx)),
-            "{{ENTRYPOINT}}": "${VIRTUAL_ENV}/bin/python",
             "{{VENV}}": to_rlocation_path(ctx, venv_dir),
             "{{DEBUG}}": str(ctx.attr.debug).lower(),
+            "{{MAIN}}": "",
+            "{{PYTHON_ENV}}": "\n".join(_dict_to_windows_setters(_default_runtime_env(ctx)) if is_windows else _dict_to_exports(_default_runtime_env(ctx))).strip(),
         },
         is_executable = True,
     )
@@ -205,10 +220,10 @@ def _py_venv_rule_impl(ctx):
     return [
         DefaultInfo(
             files = depset([
-                ctx.outputs.executable,
+                launcher,
                 venv_dir,
             ]),
-            executable = ctx.outputs.executable,
+            executable = launcher,
             runfiles = rfs.merge(
                 ctx.runfiles(files = [venv_dir]),
             ),
@@ -225,6 +240,7 @@ def _py_venv_binary_impl(ctx):
     """
 
     py_toolchain = _py_semantics.resolve_toolchain(ctx)
+    is_windows = _is_windows(ctx)
 
     # Make runfiles to handle direct srcs and deps which we need to bolt on top
     # of the venv
@@ -244,16 +260,19 @@ def _py_venv_binary_impl(ctx):
 
     venv_dir, venv_rfs = _py_venv_base_impl(ctx)
     rfs = rfs.merge(venv_rfs)
+    launcher = ctx.actions.declare_file(ctx.attr.name + ".cmd") if is_windows else ctx.outputs.executable
 
     # Now we can generate an entrypoint script wrapping $VENV/bin/python
     ctx.actions.expand_template(
-        template = ctx.file._bin_tmpl,  # FIXME: Should always be single file
-        output = ctx.outputs.executable,
+        template = ctx.file._bin_tmpl_windows if is_windows else ctx.file._bin_tmpl,  # FIXME: Should always be single file
+        output = launcher,
         substitutions = {
-            "{{BASH_RLOCATION_FN}}": BASH_RLOCATION_FUNCTION.strip(),
+            "{{BASH_RLOCATION_FN}}": "" if is_windows else BASH_RLOCATION_FUNCTION.strip(),
             "{{INTERPRETER_FLAGS}}": " ".join(_interpreter_flags(ctx)),
             "{{VENV}}": to_rlocation_path(ctx, venv_dir),
             "{{DEBUG}}": str(ctx.attr.debug).lower(),
+            "{{MAIN}}": to_rlocation_path(ctx, ctx.file.main) if is_windows else "",
+            "{{PYTHON_ENV}}": "\n".join(_dict_to_windows_setters(_default_runtime_env(ctx)) if is_windows else _dict_to_exports(_default_runtime_env(ctx))).strip(),
         },
         is_executable = True,
     )
@@ -269,9 +288,9 @@ def _py_venv_binary_impl(ctx):
     return [
         DefaultInfo(
             files = depset([
-                ctx.outputs.executable,
+                launcher,
             ]),
-            executable = ctx.outputs.executable,
+            executable = launcher,
             runfiles = rfs,
         ),
         RunEnvironmentInfo(
@@ -327,6 +346,10 @@ A collision can occur when multiple packages providing the same file are install
     "_run_tmpl": attr.label(
         allow_single_file = True,
         default = "//py/private/py_venv:entrypoint.tmpl.sh",
+    ),
+    "_run_tmpl_windows": attr.label(
+        allow_single_file = True,
+        default = "//py/private/py_venv:entrypoint.tmpl.cmd",
     ),
     "_runfiles_lib": attr.label(
         default = "@bazel_tools//tools/bash/runfiles",
@@ -387,6 +410,10 @@ _binary_attrs = dict({
     "_bin_tmpl": attr.label(
         allow_single_file = True,
         default = "//py/private/py_venv:entrypoint.tmpl.sh",
+    ),
+    "_bin_tmpl_windows": attr.label(
+        allow_single_file = True,
+        default = "//py/private/py_venv:entrypoint.tmpl.cmd",
     ),
 })
 

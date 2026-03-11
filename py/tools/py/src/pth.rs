@@ -256,15 +256,36 @@ fn create_symlink(
         };
     }
 
-    std::os::unix::fs::symlink(&tgt, &link)
-        .into_diagnostic()
-        .wrap_err(format!(
-            "Unable to create symlink: {} -> {}",
-            tgt.to_string_lossy(),
-            link.to_string_lossy()
-        ))?;
+    create_link_or_copy(&tgt, &link).into_diagnostic().wrap_err(format!(
+        "Unable to create link: {} -> {}",
+        tgt.to_string_lossy(),
+        link.to_string_lossy()
+    ))?;
 
     Ok(())
+}
+
+fn create_link_or_copy(src: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        return std::os::unix::fs::symlink(src, dest);
+    }
+
+    #[cfg(windows)]
+    {
+        let copy_src = if src.is_absolute() {
+            src.to_path_buf()
+        } else {
+            dest.parent().unwrap().join(src)
+        };
+        return match std::os::windows::fs::symlink_file(src, dest) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                fs::copy(copy_src, dest)?;
+                Ok(())
+            }
+        };
+    }
 }
 
 fn is_same_file(p1: &Path, p2: &Path) -> miette::Result<bool> {

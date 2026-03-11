@@ -67,6 +67,22 @@ TOOLCHAIN_PLATFORMS = {
             "@platforms//cpu:aarch64",
         ],
     ),
+    "windows_amd64": struct(
+        arch = "x86_64",
+        vendor_os_abi = "pc_windows_msvc",
+        compatible_with = [
+            "@platforms//os:windows",
+            "@platforms//cpu:x86_64",
+        ],
+    ),
+    "windows_arm64": struct(
+        arch = "aarch64",
+        vendor_os_abi = "pc_windows_msvc",
+        compatible_with = [
+            "@platforms//os:windows",
+            "@platforms//cpu:aarch64",
+        ],
+    ),
 }
 
 def _toolchain_impl(ctx):

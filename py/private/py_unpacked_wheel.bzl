@@ -32,10 +32,12 @@ def _py_unpacked_wheel_impl(ctx):
     import_path = paths.join(
         ".",
         unpack_directory.basename,
-        "lib",
-        "python{}.{}".format(
-            py_toolchain.interpreter_version_info.major,
-            py_toolchain.interpreter_version_info.minor,
+        "Lib" if ctx.target_platform_has_constraint(Label("@platforms//os:windows")) else paths.join(
+            "lib",
+            "python{}.{}".format(
+                py_toolchain.interpreter_version_info.major,
+                py_toolchain.interpreter_version_info.minor,
+            ),
         ),
         "site-packages",
     )

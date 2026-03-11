@@ -11,6 +11,7 @@ rust_library(
     compile_data = [
         "src/_virtualenv.py",
         "src/activate.tmpl",
+        "src/activate.bat.tmpl",
         "src/pyvenv.cfg.tmpl",
         "src/runfiles_interpreter.tmpl",
     ],

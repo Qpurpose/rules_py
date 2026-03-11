@@ -6,6 +6,7 @@ package(default_visibility = ["//py:__subpackages__"])
 exports_files(
     [
         "run.tmpl.sh",
+        "run.tmpl.cmd",
         "pytest.py.tmpl",
         "pytest_main.py",
     ],

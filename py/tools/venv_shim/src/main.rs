@@ -6,11 +6,33 @@ use std::env::{self, current_exe};
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PYVENV: &str = "pyvenv.cfg";
+
+fn venv_bin_dir(venv_root: &Path) -> PathBuf {
+    if cfg!(windows) {
+        venv_root.join("Scripts")
+    } else {
+        venv_root.join("bin")
+    }
+}
+
+fn venv_interpreter_path(venv_root: &Path) -> PathBuf {
+    if cfg!(windows) {
+        venv_root.join("Scripts").join("python.exe")
+    } else {
+        venv_root.join("bin").join("python3")
+    }
+}
+
+fn split_path_entries(path: &str) -> Vec<String> {
+    env::split_paths(&std::ffi::OsString::from(path))
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
 
 fn find_venv_root(exec_name: impl AsRef<Path>) -> miette::Result<(PathBuf, PathBuf)> {
     let exec_name = exec_name.as_ref().to_owned();
@@ -106,25 +128,40 @@ fn parse_version_info(version_str: &str) -> Option<String> {
 }
 
 fn compare_versions(version_from_cfg: &str, executable_path: &Path) -> bool {
-    if let Some(file_name) = executable_path.file_name().and_then(|n| n.to_str()) {
-        file_name.ends_with(&format!("python{}", version_from_cfg))
-    } else {
-        false
-    }
+    Command::new(executable_path)
+        .args([
+            "-c",
+            "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')",
+        ])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|stdout| stdout.trim() == version_from_cfg)
+        .unwrap_or(false)
 }
 
 fn find_python_executables(version_from_cfg: &str, exclude_dir: &Path) -> Option<Vec<PathBuf>> {
-    let python_prefix = format!("python{}", version_from_cfg);
     let path_env = env::var_os("PATH")?;
+    let candidates = if cfg!(windows) {
+        vec![
+            "python.exe".to_string(),
+            format!("python{}", version_from_cfg),
+            format!("python{}.exe", version_from_cfg),
+        ]
+    } else {
+        vec![format!("python{}", version_from_cfg)]
+    };
 
     let binaries: Vec<_> = env::split_paths(&path_env)
         .filter_map(|path_dir| {
-            let potential_executable = path_dir.join(&python_prefix);
-            if potential_executable.exists() && potential_executable.is_file() {
-                Some(potential_executable)
-            } else {
-                None
+            for candidate in &candidates {
+                let potential_executable = path_dir.join(candidate);
+                if potential_executable.exists() && potential_executable.is_file() {
+                    return Some(potential_executable);
+                }
             }
+            None
         })
         .filter(|potential_executable| potential_executable.parent() != Some(exclude_dir))
         .filter(|potential_executable| compare_versions(version_from_cfg, potential_executable))
@@ -164,7 +201,7 @@ fn find_actual_interpreter(executable: impl AsRef<Path>, cfg: &PyCfg) -> miette:
             //    That logic has optimistically been discarded. If this causes
             //    problems we'd put it back here.
 
-            let Some(python_executables) = find_python_executables(&version, &cfg.root.join("bin"))
+            let Some(python_executables) = find_python_executables(&version, &venv_bin_dir(&cfg.root))
             else {
                 miette::bail!(
                     "No suitable Python interpreter found in PATH matching version '{version}'."
@@ -204,14 +241,12 @@ fn find_actual_interpreter(executable: impl AsRef<Path>, cfg: &PyCfg) -> miette:
                 } else {
                     PathBuf::from(".")
                 };
-                for candidate in [
-                    action_root.join("external").join(&rpath),
-                    action_root
-                        .join("bazel-out/k8-fastbuild/bin/external")
-                        .join(&rpath),
-                    action_root.join(&rpath),
-                    action_root.join("bazel-out/k8-fastbuild/bin").join(&rpath),
-                ] {
+                let mut candidates = vec![action_root.join("external").join(&rpath), action_root.join(&rpath)];
+                for build_dir in ["k8-fastbuild", "x64_windows-fastbuild"] {
+                    candidates.push(action_root.join(format!("bazel-out/{build_dir}/bin/external")).join(&rpath));
+                    candidates.push(action_root.join(format!("bazel-out/{build_dir}/bin")).join(&rpath));
+                }
+                for candidate in candidates {
                     if candidate.exists() {
                         return Ok(candidate);
                     }
@@ -325,7 +360,7 @@ fn main() -> miette::Result<()> {
     eprintln!("[aspect] {:?}", venv_config);
 
     // The logical path of the interpreter
-    let venv_interpreter = venv_root.join("bin/python3");
+    let venv_interpreter = venv_interpreter_path(&venv_root);
     #[cfg(feature = "debug")]
     eprintln!("[aspect] {:?}", venv_interpreter);
 
@@ -340,23 +375,18 @@ fn main() -> miette::Result<()> {
     );
 
     let mut cmd = Command::new(&actual_interpreter);
-    let cmd = cmd
-        // Pass along our args
-        .args(exec_args)
-        // Lie about the value of argv0 to hoodwink the interpreter as to its
-        // location on Linux-based platforms.
-        .arg0(&venv_interpreter)
-        // Pseudo-`activate`
+    cmd.args(exec_args)
         .env("VIRTUAL_ENV", &venv_root);
 
-    let venv_bin = (&venv_root).join("bin");
-    // TODO(arrdem|myrrlyn): PATHSEP is : on Unix and ; on Windows
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0(&venv_interpreter);
+    }
+
+    let venv_bin = venv_bin_dir(&venv_root);
     let path = env::var("PATH").unwrap_or("".to_string());
-    let mut path_segments = path
-        .split(":") // break into individual entries
-        .filter(|&p| !p.is_empty()) // skip over `::`, which is possible
-        .map(ToOwned::to_owned) // we're dropping the big string, so own the fragments
-        .collect::<Vec<_>>(); // and save them.
+    let mut path_segments = split_path_entries(&path);
     let need_venv_in_path = path_segments
         .iter()
         .find(|&p| OsStr::new(p) == &venv_bin)
@@ -366,8 +396,9 @@ fn main() -> miette::Result<()> {
         path_segments.push(venv_bin.to_string_lossy().into_owned());
         // then move venv_bin to the front of PATH
         path_segments.rotate_right(1);
-        // and write into the child environment. this avoids an empty PATH causing us to write `{venv_bin}:` with a trailing colon
-        cmd.env("PATH", path_segments.join(":"));
+        // and write into the child environment.
+        let joined = env::join_paths(path_segments.iter().map(PathBuf::from)).into_diagnostic()?;
+        cmd.env("PATH", joined);
     }
 
     // Set the executable pointer for MacOS, but we do it consistently
@@ -420,11 +451,20 @@ fn main() -> miette::Result<()> {
     //     }
     // }
 
-    // And punt
-    let err = cmd.exec();
-    miette::bail!(
-        "Failed to exec target {}, {}",
-        actual_interpreter.display(),
-        err,
-    )
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = cmd.exec();
+        miette::bail!(
+            "Failed to exec target {}, {}",
+            actual_interpreter.display(),
+            err,
+        )
+    }
+
+    #[cfg(windows)]
+    {
+        let status = cmd.status().into_diagnostic()?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
 }

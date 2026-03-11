@@ -13,6 +13,42 @@ const RELOCATABLE_SHEBANG: &'static str = r#"/bin/sh
 ' '''
 "#;
 
+fn site_packages_dir(location: &Path, version_major: u8, version_minor: u8) -> PathBuf {
+    if cfg!(windows) {
+        location.join("Lib").join("site-packages")
+    } else {
+        location
+            .join("lib")
+            .join(format!("python{}.{}", version_major, version_minor))
+            .join("site-packages")
+    }
+}
+
+fn scripts_dir(location: &Path) -> PathBuf {
+    if cfg!(windows) {
+        location.join("Scripts")
+    } else {
+        location.join("bin")
+    }
+}
+
+fn include_dir(location: &Path, version_major: u8, version_minor: u8) -> PathBuf {
+    if cfg!(windows) {
+        location.join("Include")
+    } else {
+        let _ = (version_major, version_minor);
+        location.join("lib").join("include")
+    }
+}
+
+fn relocatable_executable() -> (PathBuf, String) {
+    if cfg!(windows) {
+        (PathBuf::from("python.exe"), "nt".to_string())
+    } else {
+        (PathBuf::from(RELOCATABLE_SHEBANG), "posix".to_string())
+    }
+}
+
 pub fn unpack_wheel(
     version_major: u8,
     version_minor: u8,
@@ -43,27 +79,24 @@ pub fn unpack_wheel(
 
     let _ = uv_extract::unzip(wheel_file_reader, temp.path()).into_diagnostic()?;
 
-    let site_packages_dir = location
-        .join("lib")
-        .join(format!("python{}.{}", version_major, version_minor,))
-        .join("site-packages");
+    let site_packages_dir = site_packages_dir(location, version_major, version_minor);
+    let (sys_executable, os_name) = relocatable_executable();
 
     let scheme = uv_pypi_types::Scheme {
         purelib: site_packages_dir.to_path_buf(),
         platlib: site_packages_dir.to_path_buf(),
-        // No windows support.
-        scripts: location.join("bin"),
+        scripts: scripts_dir(location),
         data: site_packages_dir.to_path_buf(),
-        include: location.join("lib").join("include"),
+        include: include_dir(location, version_major, version_minor),
     };
 
     let layout = uv_install_wheel::Layout {
-        sys_executable: PathBuf::from(RELOCATABLE_SHEBANG),
+        sys_executable,
         python_version: (version_major, version_minor),
         // Don't stamp in the path to the interpreter into the generated bins
         // as we don't want an absolute path here.
         // Perhaps this should be set to just "python" so it picks up the one in the venv path?
-        os_name: "".to_string(),
+        os_name,
         scheme,
     };
 

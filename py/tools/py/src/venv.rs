@@ -11,15 +11,92 @@ use std::{
     env::current_dir,
     fs::{self, File},
     io::{BufRead, BufReader, BufWriter, SeekFrom, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
-use std::{fmt::Debug, os::unix::fs as unix_fs};
+use std::fmt::Debug;
 use std::{
     io,
     io::{ErrorKind, Read, Seek},
 };
 use walkdir::WalkDir;
+
+fn scripts_dir_name() -> &'static str {
+    if cfg!(windows) {
+        "Scripts"
+    } else {
+        "bin"
+    }
+}
+
+fn site_packages_dir(home_dir: &Path, version: PythonVersionInfo) -> PathBuf {
+    if cfg!(windows) {
+        home_dir.join("Lib").join("site-packages")
+    } else {
+        home_dir.join(format!("lib/python{}.{}", version.major, version.minor)).join("site-packages")
+    }
+}
+
+fn python_executable_name() -> &'static str {
+    if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python"
+    }
+}
+
+fn python_alias_name(version: PythonVersionInfo, minor: bool) -> String {
+    let base = if minor {
+        format!("python{}.{}", version.major, version.minor)
+    } else {
+        format!("python{}", version.major)
+    };
+    if cfg!(windows) {
+        format!("{base}.exe")
+    } else {
+        base
+    }
+}
+
+fn create_link(original: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        return std::os::unix::fs::symlink(original, link);
+    }
+
+    #[cfg(windows)]
+    {
+        let copy_src = if original.is_absolute() {
+            original.to_path_buf()
+        } else {
+            link.parent().unwrap().join(original)
+        };
+        return match std::os::windows::fs::symlink_file(original, link) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                fs::copy(copy_src, link)?;
+                Ok(())
+            }
+        };
+    }
+}
+
+fn set_executable_permissions(path: &Path) -> miette::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt;
+
+        let perms = fs::metadata(path).into_diagnostic()?.permissions();
+        fs::set_permissions(path, Permissions::from_mode(perms.mode() | 0o755)).into_diagnostic()?;
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = path;
+    }
+
+    Ok(())
+}
 
 pub fn create_venv(
     python: &Path,
@@ -146,7 +223,7 @@ fn link<A: AsRef<Path>, B: AsRef<Path>>(original: A, link: B) -> miette::Result<
         original_relative.to_str().unwrap(),
     );
 
-    return unix_fs::symlink(original_relative, link_abs).into_diagnostic();
+    return create_link(&original_relative, link_abs).into_diagnostic();
 }
 
 fn copy<A: AsRef<Path>, B: AsRef<Path>>(original: A, link: B) -> miette::Result<()> {
@@ -207,6 +284,12 @@ fn copy_and_patch_shebang(
     original: impl AsRef<Path>,
     link: impl AsRef<Path>,
 ) -> miette::Result<()> {
+    if cfg!(windows) {
+        fs::create_dir_all(link.as_ref().parent().unwrap()).into_diagnostic()?;
+        fs::copy(original.as_ref(), link.as_ref()).into_diagnostic()?;
+        return Ok(());
+    }
+
     let mut src = File::open(original.as_ref()).into_diagnostic()?;
 
     let mut buf = [0u8; 64];
@@ -238,12 +321,10 @@ fn copy_and_patch_shebang(
     io::copy(&mut src, &mut dst).into_diagnostic()?;
 
     // Finally we need to sync permissions from the one to the other.
-    let mut perms = fs::metadata(original).into_diagnostic()?.permissions();
-    // Force the executable bit(s) if we copied something with a shebang.
     if found_shebang {
-        perms.set_mode(0o755)
+        set_executable_permissions(link.as_ref())?;
     }
-    fs::set_permissions(link, perms).into_diagnostic()
+    Ok(())
 }
 
 /// We used to go out to UV for this. Unfortunately due to the needs of
@@ -287,12 +368,9 @@ pub fn create_empty_venv<'a>(
     let venv = Virtualenv {
         version_info: version,
         home_dir: home_dir.clone(),
-        bin_dir: home_dir.clone().join("bin"),
-        site_dir: home_dir.clone().join(format!(
-            "lib/python{}.{}/site-packages",
-            version.major, version.minor,
-        )),
-        python_bin: location.join("bin/python"),
+        bin_dir: home_dir.clone().join(scripts_dir_name()),
+        site_dir: site_packages_dir(home_dir, version),
+        python_bin: location.join(scripts_dir_name()).join(python_executable_name()),
     };
 
     let build_dir = current_dir().into_diagnostic()?;
@@ -332,6 +410,7 @@ aspect-runfiles-repo = {1}
     fs::write(
         &venv.home_dir.join("pyvenv.cfg"),
         include_str!("pyvenv.cfg.tmpl")
+            .replace("{{HOME}}", &format!("./{}/", scripts_dir_name()))
             .replace("{{MAJOR}}", &venv.version_info.major.to_string())
             .replace("{{MINOR}}", &venv.version_info.minor.to_string())
             .replace("{{PATCH}}", &venv.version_info.patch.to_string())
@@ -371,48 +450,27 @@ aspect-runfiles-repo = {1}
         Some(ref shim_path) => {
             copy(&shim_path, &venv.python_bin).wrap_err("Unable to create interpreter shim")?;
 
-            let mut shim_perms = fs::metadata(&shim_path)
-                .into_diagnostic()
-                .wrap_err("Unable to read permissions for the interpreter shim")?
-                .permissions();
-
-            shim_perms.set_mode(0o755); // executable
-
-            fs::set_permissions(&venv.python_bin, shim_perms)
-                .into_diagnostic()
+            set_executable_permissions(&venv.python_bin)
                 .wrap_err("Unable to chmod interpreter shim")?;
         }
 
         None => {
             copy(python, &venv.python_bin).wrap_err("Unable to create interpreter")?;
 
-            let mut interpreter_perms = fs::metadata(python)
-                .into_diagnostic()
-                .wrap_err("Unable to read permissions for the interpreter")?
-                .permissions();
-
-            interpreter_perms.set_mode(0o755); // executable
-
-            fs::set_permissions(&venv.python_bin, interpreter_perms)
-                .into_diagnostic()
+            set_executable_permissions(&venv.python_bin)
                 .wrap_err("Unable to chmod interpreter")?;
         }
     }
     // Create the two local links back to the python bin.
 
     {
-        let python_n = venv
-            .bin_dir
-            .join(format!("python{}", venv.version_info.major));
+        let python_n = venv.bin_dir.join(python_alias_name(venv.version_info, false));
 
         link(&venv.python_bin, python_n)?;
     }
 
     {
-        let python_nm = venv.bin_dir.join(format!(
-            "python{}.{}",
-            venv.version_info.major, venv.version_info.minor,
-        ));
+        let python_nm = venv.bin_dir.join(python_alias_name(venv.version_info, true));
         link(&venv.python_bin, python_nm)?;
     }
 
@@ -424,22 +482,33 @@ aspect-runfiles-repo = {1}
             None => "".to_string(),
         };
 
-        let envvars_unset = &envvars
-            .lines()
-            .filter_map(|line| line.find('=').map(|idx| line[..idx].trim()))
-            .map(|var| format!("    unset {}", var))
-            .collect::<Vec<_>>()
-            .join("\n");
+        if cfg!(windows) {
+            fs::write(
+                venv.bin_dir.join("activate.bat"),
+                include_str!("activate.bat.tmpl")
+                    .replace("{{ENVVARS}}", &envvars)
+                    .replace("{{DEBUG}}", if debug { &"@echo on\n" } else { &"" }),
+            )
+            .into_diagnostic()
+            .wrap_err("Unable to create activate script")?;
+        } else {
+            let envvars_unset = &envvars
+                .lines()
+                .filter_map(|line| line.find('=').map(|idx| line[..idx].trim()))
+                .map(|var| format!("    unset {}", var))
+                .collect::<Vec<_>>()
+                .join("\n");
 
-        fs::write(
-            venv.bin_dir.join("activate"),
-            include_str!("activate.tmpl")
-                .replace("{{ENVVARS}}", &envvars)
-                .replace("{{ENVVARS_UNSET}}", envvars_unset)
-                .replace("{{DEBUG}}", if debug { &"set -x\n" } else { &"\n" }),
-        )
-        .into_diagnostic()
-        .wrap_err("Unable to create activate script")?;
+            fs::write(
+                venv.bin_dir.join("activate"),
+                include_str!("activate.tmpl")
+                    .replace("{{ENVVARS}}", &envvars)
+                    .replace("{{ENVVARS_UNSET}}", envvars_unset)
+                    .replace("{{DEBUG}}", if debug { &"set -x\n" } else { &"\n" }),
+            )
+            .into_diagnostic()
+            .wrap_err("Unable to create activate script")?;
+        }
     }
 
     // Create the site dir
@@ -748,14 +817,14 @@ impl<A: PthEntryHandler, B: PthEntryHandler> PthEntryHandler for StrategyWithBin
         // lib/ under the same prefix. Otherwise fall back to the original
         // behavior of checking bin/ as a sibling of the entry_path itself.
         let components: Vec<_> = entry_path.components().collect();
-        let lib_index = components.iter().position(|c| {
-            c.as_os_str() == "lib"
-        });
+        let lib_names = if cfg!(windows) { ["Lib"] } else { ["lib"] };
+        let bin_name = scripts_dir_name();
+        let lib_index = components.iter().position(|c| lib_names.contains(&c.as_os_str().to_string_lossy().as_ref()));
         let entry_bin = if let Some(idx) = lib_index {
             let prefix: PathBuf = components[..idx].iter().collect();
-            prefix.join("bin")
+            prefix.join(bin_name)
         } else {
-            entry_path.parent().unwrap().join("bin")
+            entry_path.parent().unwrap().join(bin_name)
         };
 
         for prefix in [&action_src_dir, &action_bin_dir] {
@@ -963,7 +1032,7 @@ pub fn populate_venv(
                 // joined to the dirname. Without explicitly taking the parent
                 // we're off by 1.
                 let resolved = diff_paths(&src, &dest.parent().unwrap()).unwrap();
-                unix_fs::symlink(&resolved, &dest).into_diagnostic()?;
+                create_link(&resolved, &dest).into_diagnostic()?;
             }
             Command::PthEntry { path } => {
                 writeln!(dest_pth_writer, "{}", path.to_str().unwrap()).into_diagnostic()?;

@@ -1,0 +1,12 @@
+@echo off
+{{DEBUG}}setlocal EnableExtensions
+
+set "VIRTUAL_ENV=%~dp0.."
+for %%I in ("%VIRTUAL_ENV%") do set "VIRTUAL_ENV=%%~fI"
+
+set "_OLD_VIRTUAL_PATH=%PATH%"
+set "PATH=%VIRTUAL_ENV%\Scripts;%PATH%"
+set "_OLD_VIRTUAL_PYTHONHOME=%PYTHONHOME%"
+set "PYTHONHOME="
+
+{{ENVVARS}}

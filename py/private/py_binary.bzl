@@ -8,11 +8,22 @@ load("//py/private:py_semantics.bzl", _py_semantics = "semantics")
 load("//py/private/toolchain:types.bzl", "PY_TOOLCHAIN", "VENV_TOOLCHAIN")
 load(":transitions.bzl", "python_version_transition")
 
+_WINDOWS_CONSTRAINT = Label("@platforms//os:windows")
+
 def _dict_to_exports(env):
     return [
         "export %s=\"%s\"" % (k, v)
         for (k, v) in env.items()
     ]
+
+def _dict_to_windows_setters(env):
+    return [
+        "set \"%s=%s\"" % (k, v.replace("%", "%%"))
+        for (k, v) in env.items()
+    ]
+
+def _is_windows(ctx):
+    return ctx.target_platform_has_constraint(_WINDOWS_CONSTRAINT)
 
 def _py_binary_rule_impl(ctx):
     venv_toolchain = ctx.toolchains[VENV_TOOLCHAIN]
@@ -69,12 +80,12 @@ def _py_binary_rule_impl(ctx):
             attribute_name = "env",
         )
 
-    executable_launcher = ctx.actions.declare_file(ctx.attr.name)
+    is_windows = _is_windows(ctx)
+    executable_launcher = ctx.actions.declare_file(ctx.attr.name + (".cmd" if is_windows else ""))
     ctx.actions.expand_template(
-        template = ctx.file._run_tmpl,
+        template = ctx.file._run_tmpl_windows if is_windows else ctx.file._run_tmpl,
         output = executable_launcher,
         substitutions = {
-            "{{BASH_RLOCATION_FN}}": BASH_RLOCATION_FUNCTION,
             "{{INTERPRETER_FLAGS}}": " ".join(py_toolchain.flags + ctx.attr.interpreter_options),
             "{{VENV_TOOL}}": to_rlocation_path(ctx, venv_toolchain.bin.bin),
             "{{ARG_COLLISION_STRATEGY}}": ctx.attr.package_collisions,
@@ -82,11 +93,10 @@ def _py_binary_rule_impl(ctx):
             "{{ARG_VENV_NAME}}": ".{}.venv".format(ctx.attr.name),
             "{{ARG_PTH_FILE}}": to_rlocation_path(ctx, site_packages_pth_file),
             "{{ENTRYPOINT}}": to_rlocation_path(ctx, main),
-            "{{PYTHON_ENV}}": "\n".join(_dict_to_exports(default_env)).strip(),
-            "{{EXEC_PYTHON_BIN}}": "python{}".format(
-                py_toolchain.interpreter_version_info.major,
-            ),
+            "{{PYTHON_ENV}}": "\n".join(_dict_to_windows_setters(default_env) if is_windows else _dict_to_exports(default_env)).strip(),
+            "{{EXEC_PYTHON_BIN}}": "python.exe" if is_windows else "python{}".format(py_toolchain.interpreter_version_info.major),
             "{{RUNFILES_INTERPRETER}}": str(py_toolchain.runfiles_interpreter).lower(),
+            "{{BASH_RLOCATION_FN}}": "" if is_windows else BASH_RLOCATION_FUNCTION,
         },
         is_executable = True,
     )
@@ -102,10 +112,7 @@ def _py_binary_rule_impl(ctx):
         extra_runfiles = [
             site_packages_pth_file,
         ],
-        extra_runfiles_depsets = [
-            ctx.attr._runfiles_lib[DefaultInfo].default_runfiles,
-            venv_toolchain.default_info.default_runfiles,
-        ],
+        extra_runfiles_depsets = ([] if is_windows else [ctx.attr._runfiles_lib[DefaultInfo].default_runfiles]) + [venv_toolchain.default_info.default_runfiles],
     )
 
     instrumented_files_info = _py_library.make_instrumented_files_info(
@@ -186,6 +193,10 @@ A collision can occur when multiple packages providing the same file are install
     "_run_tmpl": attr.label(
         allow_single_file = True,
         default = "//py/private:run.tmpl.sh",
+    ),
+    "_run_tmpl_windows": attr.label(
+        allow_single_file = True,
+        default = "//py/private:run.tmpl.cmd",
     ),
     "_runfiles_lib": attr.label(
         default = "@bazel_tools//tools/bash/runfiles",

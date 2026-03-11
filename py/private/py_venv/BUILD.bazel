@@ -6,6 +6,7 @@ package(default_visibility = ["//py:__subpackages__"])
 
 exports_files([
     "entrypoint.tmpl.sh",
+    "entrypoint.tmpl.cmd",
     "link.py",
 ])
 
